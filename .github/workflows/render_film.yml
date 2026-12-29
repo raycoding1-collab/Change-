@@ -1,21 +1,20 @@
 name: EVOLUTION — Distributed CPU Cycles Render (Resumable)
 
-# Triggered manually only (never runs unexpectedly on push during planning/look-dev)
 on:
   workflow_dispatch:
     inputs:
       shot_filter:
-        description: "Shot ID to render (e.g. S02, S03, or ALL)"
+        description: "Shot ID to render (e.g. S02, S03, comma list, or ALL)"
         required: true
-        default: "S02"
+        default: "ALL"
       quality:
-        description: "Quality tier: preview (480p), lookdev (1920x804 48spp), final (1920x804 full spp)"
+        description: "Quality tier: preview (50%), lookdev (1920x804 ~55% spp), final (1920x804 full spp)"
         required: true
         default: "final"
       release_tag:
-        description: "GitHub Release tag for resumable frame storage"
+        description: "GitHub Release tag for resumable frame storage & final MP4"
         required: true
-        default: "renders-evolution-v1"
+        default: "evolution-final-v1"
 
 permissions:
   contents: write
@@ -28,7 +27,17 @@ jobs:
       matrix: ${{ steps.gen.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
-      - name: Generate chunk matrix (each chunk guaranteed < 2.5 hrs on 4 vCPU)
+      - name: Ensure GitHub Release exists before parallel workers start
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1; then
+            gh release create "${{ inputs.release_tag }}" \
+              --title "EVOLUTION Short Film (${{ inputs.release_tag }})" \
+              --notes "Automated resumable 1920x804 24fps Cycles CPU film render and final assembled MP4." || true
+          fi
+
+      - name: Generate chunk matrix (each chunk < 1.5 hrs on 4 vCPU)
         id: gen
         run: |
           python3 scripts/pipeline/build_render_matrix.py \
@@ -69,11 +78,19 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libgl1 libglu1-mesa libsm6 libxext6 libxxf86vm1 libxfixes3
 
-      - name: Download & verify CC0/PD/CC-BY assets (cached per runner)
-        run: |
-          python3 scripts/pipeline/fetch_assets.py --shot "${{ matrix.shot }}"
+      - name: Cache downloaded CC0 / NASA / CMU assets
+        uses: actions/cache@v4
+        with:
+          path: assets/downloads
+          key: evolution-assets-${{ matrix.shot }}-v2
 
-      - name: Render chunk with skip-finished & incremental upload
+      - name: Download & verify CC0/PD/CC-BY assets & install MPFB2
+        run: |
+          python3 scripts/pipeline/fetch_assets.py \
+            --shot "${{ matrix.shot }}" \
+            --blender ~/tools/blender-4.2.9-linux-x64/blender
+
+      - name: Render chunk with skip-finished & release upload
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -89,16 +106,16 @@ jobs:
             --max-ram-mb 12000
 
   assemble:
-    name: Verify Completeness & Assemble Final Video
+    name: Verify 1,440 Frames, Master Sound & Assemble Final Film
     needs: render_chunk
     if: always() && needs.render_chunk.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-      - name: Verify zero missing frames & assemble video + mastered audio
+      - name: Install ffmpeg & numpy
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg python3-numpy
+      - name: Verify zero missing frames, master soundtrack & assemble final MP4
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
