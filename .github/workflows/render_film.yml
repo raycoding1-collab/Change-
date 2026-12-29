@@ -70,8 +70,17 @@ jobs:
         if: steps.blender-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/tools
-          curl -fsSL https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz \
-            | tar -xJ -C ~/tools
+          for url in \
+            "https://mirrors.ocf.berkeley.edu/blender/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz" \
+            "https://ftp.nluug.nl/pub/graphics/blender/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz" \
+            "https://ftp.halifax.rwth-aachen.de/blender/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz" \
+            "https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz"; do
+            echo "Trying $url ..."
+            if curl -fsSL -A "Mozilla/5.0" --retry 3 --retry-delay 3 "$url" -o /tmp/blender.tar.xz; then
+              tar -xJf /tmp/blender.tar.xz -C ~/tools && rm -f /tmp/blender.tar.xz && break
+            fi
+          done
+          test -x ~/tools/blender-4.2.9-linux-x64/blender
 
       - name: Install system libs for headless Cycles CPU + OIDN
         run: |
