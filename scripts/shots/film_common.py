@@ -33,17 +33,17 @@ def configure_cycles_film(scene, samples=88, res_scale=100, start_f=1, end_f=72,
 
     scene.cycles.samples = samples
     scene.cycles.use_adaptive_sampling = True
-    scene.cycles.adaptive_threshold = 0.020
+    scene.cycles.adaptive_threshold = 0.035
     scene.cycles.use_denoising = True
     scene.cycles.denoiser = "OPENIMAGEDENOISE"
     scene.cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
-    scene.cycles.max_bounces = 6
-    scene.cycles.diffuse_bounces = 3
-    scene.cycles.glossy_bounces = 3
+    scene.cycles.max_bounces = 5
+    scene.cycles.diffuse_bounces = 2
+    scene.cycles.glossy_bounces = 2
     scene.cycles.transmission_bounces = 4
     scene.cycles.volume_bounces = 0
     scene.cycles.volume_step_rate = 4.5
-    scene.cycles.volume_max_steps = 64
+    scene.cycles.volume_max_steps = 48
     scene.cycles.transparent_max_bounces = 6
     scene.cycles.caustics_reflective = False
     scene.cycles.caustics_refractive = False

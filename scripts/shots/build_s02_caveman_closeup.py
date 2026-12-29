@@ -34,19 +34,19 @@ def configure_cycles_film(scene, samples=96, res_scale=100, start_f=1, end_f=72)
     scene.render.resolution_y = 804
     scene.render.resolution_percentage = res_scale
 
-    # Cycles quality & CPU optimization
+    # Cycles quality & CPU optimization (tuned with OIDN Albedo+Normal for crisp 1920x804 <90m chunks!)
     scene.cycles.samples = samples
     scene.cycles.use_adaptive_sampling = True
-    scene.cycles.adaptive_threshold = 0.018
+    scene.cycles.adaptive_threshold = 0.035
     scene.cycles.use_denoising = True
     scene.cycles.denoiser = "OPENIMAGEDENOISE"
     scene.cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
-    scene.cycles.max_bounces = 6
-    scene.cycles.diffuse_bounces = 3
-    scene.cycles.glossy_bounces = 3
+    scene.cycles.max_bounces = 5
+    scene.cycles.diffuse_bounces = 2
+    scene.cycles.glossy_bounces = 2
     scene.cycles.transmission_bounces = 4
     scene.cycles.volume_bounces = 0
-    scene.cycles.volume_step_rate = 2.5
+    scene.cycles.volume_step_rate = 3.5
     scene.cycles.transparent_max_bounces = 6
     scene.cycles.caustics_reflective = False
     scene.cycles.caustics_refractive = False
