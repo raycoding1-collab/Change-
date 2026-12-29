@@ -26,6 +26,52 @@ if REPO_ROOT not in sys.path:
 from scripts.pipeline.build_render_matrix import SHOT_ORDER, SHOT_SPECS
 
 
+def _extract_shot_frames(release_tag: str, shot: str, shot_dir: str) -> list[str]:
+    """Download, extract, and verify all PNG frames for one shot, deleting .tar.gz archives immediately."""
+    os.makedirs(shot_dir, exist_ok=True)
+    prefix = shot.lower()
+    total = SHOT_SPECS[shot]["frames"]
+
+    subprocess.run(
+        [
+            "gh", "release", "download", release_tag,
+            "--pattern", f"{prefix}_f*.tar.gz",
+            "--dir", shot_dir, "--clobber",
+        ],
+        check=True,
+    )
+
+    tar_count = 0
+    for fn in sorted(os.listdir(shot_dir)):
+        if fn.endswith(".tar.gz"):
+            tar_path = os.path.join(shot_dir, fn)
+            with tarfile.open(tar_path, "r:gz") as tf:
+                tf.extractall(shot_dir)
+            os.remove(tar_path)
+            tar_count += 1
+
+    paths = []
+    missing = []
+    for f in range(1, total + 1):
+        fp = os.path.join(shot_dir, f"{prefix}_f{f:04d}.png")
+        if not os.path.exists(fp) or os.path.getsize(fp) < 1000:
+            missing.append(f)
+            continue
+        with open(fp, "rb") as fh:
+            if fh.read(8) != b"\x89PNG\r\n\x1a\n":
+                missing.append(f)
+                continue
+        paths.append(fp)
+
+    if missing:
+        raise RuntimeError(
+            f"Shot {shot} incomplete! Missing/corrupt frames: {missing[:15]} "
+            f"(total missing={len(missing)}, archives={tar_count})"
+        )
+    print(f"Verified {shot}: {total}/{total} valid PNG frames from {tar_count} archives.", flush=True)
+    return paths
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shot", default="ALL")
@@ -33,107 +79,106 @@ def main():
     args = ap.parse_args()
 
     work_dir = os.path.join(REPO_ROOT, "renders", "assembled")
-    seq_dir = os.path.join(work_dir, "full_sequence")
     os.makedirs(work_dir, exist_ok=True)
-    os.makedirs(seq_dir, exist_ok=True)
 
     raw_s = args.shot.upper().strip()
     is_full_film = raw_s in ("ALL", "FULL")
     target_shots = list(SHOT_ORDER) if is_full_film else [p.strip() for p in raw_s.split(",") if p.strip() in SHOT_SPECS]
 
-    # Download all .tar.gz chunk archives from the GitHub Release
-    subprocess.run(
-        ["gh", "release", "download", args.release_tag, "--pattern", "*.tar.gz", "--dir", work_dir, "--clobber"],
-        check=True,
-    )
-
-    for fn in sorted(os.listdir(work_dir)):
-        if fn.endswith(".tar.gz"):
-            with tarfile.open(os.path.join(work_dir, fn), "r:gz") as tf:
-                tf.extractall(work_dir)
-
-    # Verify 100% completeness across every requested shot!
-    global_idx = 0
-    for s in target_shots:
-        total = SHOT_SPECS[s]["frames"]
-        prefix = s.lower()
-        missing = []
-        for f in range(1, total + 1):
-            fp = os.path.join(work_dir, f"{prefix}_f{f:04d}.png")
-            if not os.path.exists(fp) or os.path.getsize(fp) < 1000:
-                missing.append(f)
-        if missing:
-            raise RuntimeError(f"Shot {s} incomplete! Missing frames: {missing[:15]} (total missing={len(missing)})")
-        print(f"Verified {s}: {total}/{total} frames present.", flush=True)
-
-        if is_full_film:
-            for f in range(1, total + 1):
-                global_idx += 1
-                src = os.path.join(work_dir, f"{prefix}_f{f:04d}.png")
-                dst = os.path.join(seq_dir, f"film_f{global_idx:04d}.png")
-                if os.path.exists(dst):
-                    os.remove(dst)
-                os.link(src, dst)
-        else:
+    if not is_full_film:
+        for s in target_shots:
+            shot_dir = os.path.join(work_dir, s.lower())
+            if os.path.exists(shot_dir):
+                shutil.rmtree(shot_dir)
+            _extract_shot_frames(args.release_tag, s, shot_dir)
+            prefix = s.lower()
             clip_mp4 = os.path.join(work_dir, f"EVOLUTION_{s}_1920x804_24fps.mp4")
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-framerate", "24",
-                    "-i", os.path.join(work_dir, f"{prefix}_f%04d.png"),
-                    "-c:v", "libx264", "-preset", "slow", "-crf", "16",
-                    "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                    "-i", os.path.join(shot_dir, f"{prefix}_f%04d.png"),
+                    "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.1",
+                    "-preset", "slow", "-crf", "16",
+                    "-pix_fmt", "yuv420p",
+                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                    "-movflags", "+faststart",
                     clip_mp4,
                 ],
                 check=True,
             )
+            shutil.rmtree(shot_dir, ignore_errors=True)
             subprocess.run(["gh", "release", "upload", args.release_tag, clip_mp4, "--clobber"], check=True)
             print(f"Uploaded shot clip: {clip_mp4}", flush=True)
+        return
 
-    if is_full_film:
-        assert global_idx == 1440, f"Expected 1440 total frames, got {global_idx}"
-        # Generate & broadcast-master the 60.000s 48kHz stereo soundtrack!
-        subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "audio", "generate_soundtrack.py")], check=True)
-        audio_wav = os.path.join(REPO_ROOT, "audio", "evolution_master_48k.wav")
-        if not os.path.exists(audio_wav):
-            raise RuntimeError(f"Mastered soundtrack not found: {audio_wav}")
+    # Full 60.000s film assembly: stream one shot at a time into ffmpeg image2pipe (< 2 GB peak disk!)
+    subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "audio", "generate_soundtrack.py")], check=True)
+    audio_wav = os.path.join(REPO_ROOT, "audio", "evolution_master_48k.wav")
+    if not os.path.exists(audio_wav):
+        raise RuntimeError(f"Mastered soundtrack not found: {audio_wav}")
 
-        final_mp4 = os.path.join(work_dir, "EVOLUTION_1920x804_24fps_FINAL.mp4")
-        subprocess.run(
-            [
-                "ffmpeg", "-y",
-                "-framerate", "24",
-                "-i", os.path.join(seq_dir, "film_f%04d.png"),
-                "-i", audio_wav,
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.1",
-                "-preset", "slow", "-crf", "16",
-                "-pix_fmt", "yuv420p",
-                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-                "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2",
-                "-shortest", "-movflags", "+faststart",
-                final_mp4,
-            ],
-            check=True,
-        )
+    final_mp4 = os.path.join(work_dir, "EVOLUTION_1920x804_24fps_FINAL.mp4")
+    ffmpeg_cmd = [
+        "ffmpeg", "-y",
+        "-f", "image2pipe", "-vcodec", "png", "-framerate", "24", "-i", "-",
+        "-i", audio_wav,
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.1",
+        "-preset", "slow", "-crf", "16",
+        "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2",
+        "-shortest", "-movflags", "+faststart",
+        final_mp4,
+    ]
+    proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
+    global_idx = 0
+    try:
+        for s in target_shots:
+            shot_dir = os.path.join(work_dir, s.lower())
+            if os.path.exists(shot_dir):
+                shutil.rmtree(shot_dir)
+            frame_paths = _extract_shot_frames(args.release_tag, s, shot_dir)
+            for fp in frame_paths:
+                with open(fp, "rb") as fh:
+                    proc.stdin.write(fh.read())
+                global_idx += 1
+            proc.stdin.flush()
+            shutil.rmtree(shot_dir, ignore_errors=True)
+            print(f"Streamed {s} into final MP4 (cumulative frames: {global_idx}/1440).", flush=True)
+        proc.stdin.close()
+        ret = proc.wait()
+        if ret != 0:
+            raise RuntimeError(f"ffmpeg failed with exit code {ret}")
+    except Exception:
+        try:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+        except Exception:
+            pass
+        proc.kill()
+        raise
 
-        # Verify final finished video file metadata via ffprobe!
-        probe = subprocess.run(
-            [
-                "ffprobe", "-v", "error",
-                "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate,nb_frames,sample_rate,channels",
-                "-of", "default=noprint_wrappers=1",
-                final_mp4,
-            ],
-            capture_output=True, text=True, check=True,
-        )
-        print("=== FINAL VIDEO VERIFICATION ===", flush=True)
-        print(probe.stdout, flush=True)
+    assert global_idx == 1440, f"Expected 1440 total frames, got {global_idx}"
 
-        # Upload finished single film MP4 + mastered WAV + spectrogram to GitHub Release!
-        for asset in [final_mp4, audio_wav, os.path.join(REPO_ROOT, "audio", "evolution_soundtrack_qc.png")]:
-            if os.path.exists(asset):
-                subprocess.run(["gh", "release", "upload", args.release_tag, asset, "--clobber"], check=True)
-        print(f"SUCCESS: Assembled & uploaded final 60s film -> {final_mp4}", flush=True)
+    # Verify final finished video file metadata via ffprobe!
+    probe = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate,nb_frames,sample_rate,channels",
+            "-of", "default=noprint_wrappers=1",
+            final_mp4,
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    print("=== FINAL VIDEO VERIFICATION ===", flush=True)
+    print(probe.stdout, flush=True)
+
+    # Upload finished single film MP4 + mastered WAV + spectrogram to GitHub Release!
+    for asset in [final_mp4, audio_wav, os.path.join(REPO_ROOT, "audio", "evolution_soundtrack_qc.png")]:
+        if os.path.exists(asset):
+            subprocess.run(["gh", "release", "upload", args.release_tag, asset, "--clobber"], check=True)
+    print(f"SUCCESS: Assembled & uploaded final 60s film -> {final_mp4}", flush=True)
 
 
 if __name__ == "__main__":
