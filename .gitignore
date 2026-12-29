@@ -1,0 +1,18 @@
+# Blender & render temporary artifacts (rendered frames are stored on GitHub Releases / artifacts, never committed in bulk)
+*.blend1
+*.blend2
+__pycache__/
+*.pyc
+.DS_Store
+renders/
+cache/
+tmp/
+assets/downloads/
+*.bvh
+*.exr
+*.hdr
+*.mp4
+*.wav
+*.flac
+!docs/storyboards/*.png
+!docs/storyboards/panels/*.png

@@ -1,0 +1,107 @@
+name: EVOLUTION — Distributed CPU Cycles Render (Resumable)
+
+# Triggered manually only (never runs unexpectedly on push during planning/look-dev)
+on:
+  workflow_dispatch:
+    inputs:
+      shot_filter:
+        description: "Shot ID to render (e.g. S02, S03, or ALL)"
+        required: true
+        default: "S02"
+      quality:
+        description: "Quality tier: preview (480p), lookdev (1920x804 48spp), final (1920x804 full spp)"
+        required: true
+        default: "final"
+      release_tag:
+        description: "GitHub Release tag for resumable frame storage"
+        required: true
+        default: "renders-evolution-v1"
+
+permissions:
+  contents: write
+
+jobs:
+  plan_chunks:
+    name: Build Resumable Frame Chunk Matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate chunk matrix (each chunk guaranteed < 2.5 hrs on 4 vCPU)
+        id: gen
+        run: |
+          python3 scripts/pipeline/build_render_matrix.py \
+            --shot "${{ inputs.shot_filter }}" \
+            --quality "${{ inputs.quality }}" \
+            --release-tag "${{ inputs.release_tag }}" \
+            --out "$GITHUB_OUTPUT"
+
+  render_chunk:
+    name: Render ${{ matrix.shot }} [${{ matrix.frame_start }}-${{ matrix.frame_end }}]
+    needs: plan_chunks
+    if: needs.plan_chunks.outputs.matrix != '{"include":[]}'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330  # Hard safety ceiling well below GitHub's 360-minute (6h) limit
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJson(needs.plan_chunks.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blender 4.2.9 LTS
+        id: blender-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/tools/blender-4.2.9-linux-x64
+          key: blender-4.2.9-linux-x64
+
+      - name: Install Blender 4.2.9 LTS (if cache miss)
+        if: steps.blender-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/tools
+          curl -fsSL https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz \
+            | tar -xJ -C ~/tools
+
+      - name: Install system libs for headless Cycles CPU + OIDN
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libgl1 libglu1-mesa libsm6 libxext6 libxxf86vm1 libxfixes3
+
+      - name: Download & verify CC0/PD/CC-BY assets (cached per runner)
+        run: |
+          python3 scripts/pipeline/fetch_assets.py --shot "${{ matrix.shot }}"
+
+      - name: Render chunk with skip-finished & incremental upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/pipeline/render_worker.py \
+            --blender ~/tools/blender-4.2.9-linux-x64/blender \
+            --shot "${{ matrix.shot }}" \
+            --start "${{ matrix.frame_start }}" \
+            --end "${{ matrix.frame_end }}" \
+            --samples "${{ matrix.samples }}" \
+            --quality "${{ inputs.quality }}" \
+            --release-tag "${{ inputs.release_tag }}" \
+            --soft-timeout-min 285 \
+            --max-ram-mb 12000
+
+  assemble:
+    name: Verify Completeness & Assemble Final Video
+    needs: render_chunk
+    if: always() && needs.render_chunk.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Verify zero missing frames & assemble video + mastered audio
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/pipeline/assemble_film.py \
+            --shot "${{ inputs.shot_filter }}" \
+            --release-tag "${{ inputs.release_tag }}"
