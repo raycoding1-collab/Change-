@@ -37,8 +37,10 @@ jobs:
               --notes "Automated resumable 1920x804 24fps Cycles CPU film render and final assembled MP4." || true
           fi
 
-      - name: Generate chunk matrix (each chunk < 1.5 hrs on 4 vCPU)
+      - name: Generate chunk matrix (each chunk < 1.5 hrs on 4 vCPU, skips finished chunks)
         id: gen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 scripts/pipeline/build_render_matrix.py \
             --shot "${{ inputs.shot_filter }}" \
@@ -117,7 +119,7 @@ jobs:
   assemble:
     name: Verify 1,440 Frames, Master Sound & Assemble Final Film
     needs: render_chunk
-    if: always() && needs.render_chunk.result == 'success'
+    if: always() && (needs.render_chunk.result == 'success' || needs.render_chunk.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

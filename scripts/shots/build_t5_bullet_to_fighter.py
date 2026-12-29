@@ -30,7 +30,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from scripts.shots.build_s02_caveman_closeup import configure_cycles_film, setup_compositor_film_grain
+from scripts.shots.film_common import configure_cycles_film, setup_compositor_film as setup_compositor_film_grain
 
 ASSETS_ROOT = os.path.join(REPO_ROOT, "assets", "downloads")
 

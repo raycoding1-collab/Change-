@@ -7,6 +7,7 @@ guaranteed well under GitHub Actions' 6-hour limit (~25-55 min per job on 4 vCPU
 
 import argparse
 import json
+import subprocess
 
 # Exact ordered 15-shot timeline totaling 1,440 frames (60.000s @ 24 fps)
 SHOT_ORDER = [
@@ -35,6 +36,18 @@ SHOT_SPECS = {
 assert sum(SHOT_SPECS[s]["frames"] for s in SHOT_ORDER) == 1440
 
 
+def _list_existing_release_assets(tag):
+    if not tag:
+        return set()
+    try:
+        r = subprocess.run(["gh", "release", "view", tag, "--json", "assets"], capture_output=True, text=True, timeout=20)
+        if r.returncode == 0 and r.stdout.strip():
+            return {a["name"] for a in json.loads(r.stdout).get("assets", [])}
+    except Exception:
+        pass
+    return set()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shot", required=True, help="Single shot ID (e.g. S02), comma-separated list, or ALL")
@@ -45,6 +58,7 @@ def main():
 
     q = args.quality.lower()
     sample_mult = 0.35 if q == "preview" else (0.55 if q == "lookdev" else 1.0)
+    existing = _list_existing_release_assets(args.release_tag)
 
     raw_s = args.shot.upper().strip()
     if raw_s in ("ALL", "FULL"):
@@ -53,6 +67,7 @@ def main():
         target_shots = [p.strip() for p in raw_s.split(",") if p.strip() in SHOT_SPECS]
 
     include = []
+    skipped = 0
     for s in target_shots:
         spec = SHOT_SPECS[s]
         total = spec["frames"]
@@ -60,6 +75,10 @@ def main():
         spp = max(24, int(round(spec["samples"] * sample_mult)))
         for f0 in range(1, total + 1, chunk):
             f1 = min(total, f0 + chunk - 1)
+            arch = f"{s.lower()}_f{f0:04d}_{f1:04d}.tar.gz"
+            if arch in existing:
+                skipped += 1
+                continue
             include.append({
                 "shot": s,
                 "frame_start": f0,
@@ -68,7 +87,7 @@ def main():
             })
 
     payload = json.dumps({"include": include})
-    print(f"Generated {len(include)} matrix jobs across {len(target_shots)} shots ({sum(SHOT_SPECS[s]['frames'] for s in target_shots)} frames): {payload}")
+    print(f"Generated {len(include)} pending matrix jobs (skipped {skipped} finished chunks in {args.release_tag}): {payload}")
     if args.out:
         with open(args.out, "a") as fh:
             fh.write(f"matrix={payload}\n")
