@@ -76,6 +76,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shot", default="ALL")
     ap.add_argument("--release-tag", required=True)
+    ap.add_argument("--skip-upload", action="store_true")
+    ap.add_argument("--skip-audio-gen", action="store_true")
     args = ap.parse_args()
 
     work_dir = os.path.join(REPO_ROOT, "renders", "assembled")
@@ -107,12 +109,14 @@ def main():
                 check=True,
             )
             shutil.rmtree(shot_dir, ignore_errors=True)
-            subprocess.run(["gh", "release", "upload", args.release_tag, clip_mp4, "--clobber"], check=True)
-            print(f"Uploaded shot clip: {clip_mp4}", flush=True)
+            if not args.skip_upload:
+                subprocess.run(["gh", "release", "upload", args.release_tag, clip_mp4, "--clobber"], check=True)
+                print(f"Uploaded shot clip: {clip_mp4}", flush=True)
         return
 
     # Full 60.000s film assembly: stream one shot at a time into ffmpeg image2pipe (< 2 GB peak disk!)
-    subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "audio", "generate_soundtrack.py")], check=True)
+    if not args.skip_audio_gen:
+        subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "audio", "generate_soundtrack.py")], check=True)
     audio_wav = os.path.join(REPO_ROOT, "audio", "evolution_master_48k.wav")
     if not os.path.exists(audio_wav):
         raise RuntimeError(f"Mastered soundtrack not found: {audio_wav}")
@@ -175,10 +179,11 @@ def main():
     print(probe.stdout, flush=True)
 
     # Upload finished single film MP4 + mastered WAV + spectrogram to GitHub Release!
-    for asset in [final_mp4, audio_wav, os.path.join(REPO_ROOT, "audio", "evolution_soundtrack_qc.png")]:
-        if os.path.exists(asset):
-            subprocess.run(["gh", "release", "upload", args.release_tag, asset, "--clobber"], check=True)
-    print(f"SUCCESS: Assembled & uploaded final 60s film -> {final_mp4}", flush=True)
+    if not args.skip_upload:
+        for asset in [final_mp4, audio_wav, os.path.join(REPO_ROOT, "audio", "evolution_soundtrack_qc.png")]:
+            if os.path.exists(asset):
+                subprocess.run(["gh", "release", "upload", args.release_tag, asset, "--clobber"], check=True)
+    print(f"SUCCESS: Assembled final 60s film -> {final_mp4}", flush=True)
 
 
 if __name__ == "__main__":
