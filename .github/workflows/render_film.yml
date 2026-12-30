@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
+      has_chunks: ${{ steps.gen.outputs.has_chunks }}
     steps:
       - uses: actions/checkout@v4
       - name: Ensure GitHub Release exists before parallel workers start
@@ -51,7 +52,7 @@ jobs:
   render_chunk:
     name: Render ${{ matrix.shot }} [${{ matrix.frame_start }}-${{ matrix.frame_end }}]
     needs: plan_chunks
-    if: needs.plan_chunks.outputs.matrix != '{"include":[]}'
+    if: needs.plan_chunks.outputs.has_chunks == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 330  # Hard safety ceiling well below GitHub's 360-minute (6h) limit
     strategy:

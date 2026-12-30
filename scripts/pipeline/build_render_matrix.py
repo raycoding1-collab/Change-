@@ -86,10 +86,14 @@ def main():
                 "samples": spp,
             })
 
+    has_chunks = len(include) > 0
+    if not has_chunks:
+        include = [{"shot": "NONE", "frame_start": 0, "frame_end": 0, "samples": 0}]
     payload = json.dumps({"include": include})
-    print(f"Generated {len(include)} pending matrix jobs (skipped {skipped} finished chunks in {args.release_tag}): {payload}")
+    print(f"Generated {len(include) if has_chunks else 0} pending matrix jobs (skipped {skipped} finished chunks in {args.release_tag}): has_chunks={has_chunks}")
     if args.out:
         with open(args.out, "a") as fh:
+            fh.write(f"has_chunks={'true' if has_chunks else 'false'}\n")
             fh.write(f"matrix={payload}\n")
 
 
